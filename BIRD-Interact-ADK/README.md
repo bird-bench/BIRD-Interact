@@ -29,7 +29,7 @@ orchestrator/runner.py          Parallel evaluation runner (--mode, --concurrenc
 - **Unified ADK agent** — both c-interact and a-interact use the same `LlmAgent` with different tools and callbacks
 - **Parallel execution** — `asyncio.Semaphore` + per-task DB copies for lock-free concurrency
 - **Multi-provider LLM** — supports any [LiteLlm-compatible provider](https://docs.litellm.ai/docs/providers) (Anthropic, OpenAI, Ollama, etc.)
-- **Per-task DB isolation** — each task gets its own database copy; SELECT-only enforcement for execute; Phase 1 snapshots for Phase 2
+- **Per-task DB isolation** — each task gets its own database copy; SELECT-only enforcement for execute; Phase 2 resets replay the passing Phase 1 SQL
 - **Budget system** — bird-coin tool costs (a-interact) and clarification turn limits (c-interact), both calculated per task from ambiguity count + patience
 - **Phase control (c-interact)** — two-phase evaluation (P1 + follow-up P2), with one debug retry per phase
 
@@ -109,6 +109,9 @@ python -m orchestrator.report results/eval_a_interact.json
 
 # Run test harness (validates endpoints without LLM calls)
 python -m orchestrator.test_harness --concurrency 5
+
+# Per-task DB lifecycle check (needs only PostgreSQL, no dataset or LLM)
+python -m orchestrator.test_task_db_lifecycle
 ```
 
 ## LLM Configuration
@@ -193,7 +196,8 @@ Set `DATASET=lite` or `DATASET=full` in `.env`.
 │   ├── cinteract.py        # c-interact pipeline
 │   ├── ainteract.py        # a-interact pipeline
 │   ├── report.py           # HTML report generator
-│   └── test_harness.py     # Endpoint validation (no LLM)
+│   ├── test_harness.py     # Endpoint validation (no LLM)
+│   └── test_task_db_lifecycle.py  # Per-task DB naming / phase reset check (PostgreSQL only)
 ├── bird-interact-lite/     # Lite dataset (300 tasks)
 ├── bird-interact-full/     # Full dataset (600 tasks)
 ├── docker-compose.yml      # PostgreSQL containers

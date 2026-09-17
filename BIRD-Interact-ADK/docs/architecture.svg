@@ -104,7 +104,7 @@
   <text x="466" y="402" font-size="8" fill="#1d4ed8" font-weight="600">/execute</text>
   <text x="518" y="402" font-size="8" fill="#64748b">SELECT-only, no reset, per-task DB</text>
   <text x="466" y="418" font-size="8" fill="#1d4ed8" font-weight="600">/submit</text>
-  <text x="510" y="418" font-size="8" fill="#64748b">eval + P1 snapshot for Phase 2</text>
+  <text x="510" y="418" font-size="8" fill="#64748b">eval + P1 SQL replay for Phase 2</text>
   <text x="466" y="434" font-size="8" fill="#1d4ed8" font-weight="600">/schema /knowledge</text>
 
   <rect x="466" y="442" width="248" height="14" rx="3" fill="#eef2ff" stroke="#c7d2fe" stroke-width="0.6"/>
