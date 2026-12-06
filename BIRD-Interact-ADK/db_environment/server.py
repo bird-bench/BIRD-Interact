@@ -11,7 +11,7 @@ from fastapi import FastAPI, HTTPException
 
 from shared.config import settings
 from shared.db_utils import (
-    _get_or_init_pool, close_pool, execute_queries,
+    _get_or_init_pool, execute_queries,
     reset_and_restore_database, test_case_default,
     ex_base, remove_distinct, remove_comments, remove_round,
     create_task_db, reset_task_db, drop_task_db,
@@ -164,6 +164,25 @@ async def execute_sql_endpoint(req: ExecuteSQLRequest):
     return await asyncio.to_thread(_execute_sql_sync, task_db, req.sql)
 
 
+def _restore_task_db(task_db: str, base_db: str, phase: int, phase1_sql=None):
+    """Reset the task DB from the base template; for Phase 2 replay the passing Phase 1 SQL.
+
+    Replaying the stored Phase 1 SQL instead of copying a snapshot DB avoids creating a
+    second per-task database (and the identifier-length collisions that came with it).
+    """
+    reset_task_db(task_db, f"{base_db}_template")
+    if phase == 2 and phase1_sql:
+        sqls = [phase1_sql] if isinstance(phase1_sql, str) else phase1_sql
+        pool = _get_or_init_pool(task_db)
+        conn = pool.getconn()
+        try:
+            _, err, timed_out, _ = execute_queries(sqls, task_db, conn)
+            if err or timed_out:
+                raise RuntimeError(f"Failed to replay Phase 1 SQL on {task_db}: {err or 'timeout'}")
+        finally:
+            pool.putconn(conn)
+
+
 def _submit_sql_sync(req_task_id, req_sql, td, _submit_attempts, _successful_phase1_sql) -> SubmitSQLResponse:
     """Blocking submit logic — runs in thread pool."""
     base_db = td["selected_database"]
@@ -180,13 +199,8 @@ def _submit_sql_sync(req_task_id, req_sql, td, _submit_attempts, _successful_pha
     phase_rewards_debug = {1: 0.5, 2: 0.2}
 
     try:
-        # Reset task DB for clean evaluation
-        if current_phase == 1:
-            template = f"{base_db}_template"
-        else:
-            # Phase 2: reset from Phase 1 snapshot (has Phase 1 state applied)
-            template = td.get("_snapshot_db", f"{base_db}_template")
-        reset_task_db(task_db, template)
+        # Reset task DB for clean evaluation (Phase 2 replays the Phase 1 SQL)
+        _restore_task_db(task_db, base_db, current_phase, _successful_phase1_sql.get(req_task_id))
 
         pool = _get_or_init_pool(task_db)
         conn = pool.getconn()
@@ -267,17 +281,9 @@ def _submit_sql_sync(req_task_id, req_sql, td, _submit_attempts, _successful_pha
                     reward = phase_rewards_first.get(current_phase, 0)
                 if current_phase == 1:
                     _successful_phase1_sql[req_task_id] = req_sql
-                    # Apply Phase 1 SQL and snapshot for Phase 2
-                    reset_task_db(task_db, f"{base_db}_template")
-                    p_pool = _get_or_init_pool(task_db)
-                    p_conn = p_pool.getconn()
-                    try:
-                        execute_queries(pred_sqls, task_db, p_conn)
-                    finally:
-                        p_pool.putconn(p_conn)
-                    close_pool(task_db)  # must close connections before using as template
-                    snapshot_db = create_task_db(task_db, "p1snap", template=task_db)
-                    td["_snapshot_db"] = snapshot_db
+                    # Leave the task DB in the post-Phase-1 state for Phase 2 exploration.
+                    # No snapshot DB is created; Phase 2 resets replay the stored Phase 1 SQL.
+                    _restore_task_db(task_db, base_db, 2, req_sql)
 
                     has_follow_up = bool(td.get("follow_up") and td["follow_up"].get("sol_sql"))
                     if has_follow_up:
@@ -298,12 +304,7 @@ def _submit_sql_sync(req_task_id, req_sql, td, _submit_attempts, _successful_pha
                         reward=reward, phase_completed=2, has_follow_up=False)
             else:
                 # Failed: restore task DB to pre-submit state for agent exploration
-                if current_phase == 1:
-                    reset_task_db(task_db, f"{base_db}_template")
-                else:
-                    snapshot = td.get("_snapshot_db")
-                    if snapshot:
-                        reset_task_db(task_db, snapshot)
+                _restore_task_db(task_db, base_db, current_phase, _successful_phase1_sql.get(req_task_id))
 
                 return SubmitSQLResponse(
                     passed=False, message=f"SQL failed Phase {current_phase}. {message}",
@@ -385,10 +386,8 @@ async def get_knowledge(req: KnowledgeRequest):
         return {"knowledge": json.dumps(visible_kbs, indent=2)}
 
 
-def _cleanup_task_sync(task_db, snapshot_db):
+def _cleanup_task_sync(task_db):
     """Blocking cleanup — runs in thread pool."""
-    if snapshot_db:
-        drop_task_db(snapshot_db)
     if task_db:
         drop_task_db(task_db)
 
@@ -399,9 +398,8 @@ async def cleanup_task(req: SchemaRequest):
     if not td:
         return {"status": "ok", "task_id": req.task_id}
     task_db = td.get("_task_db")
-    snapshot_db = td.get("_snapshot_db")
     try:
-        await asyncio.to_thread(_cleanup_task_sync, task_db, snapshot_db)
+        await asyncio.to_thread(_cleanup_task_sync, task_db)
     except Exception as e:
         logger.warning(f"Cleanup failed for {req.task_id}: {e}")
     _task_data.pop(req.task_id, None)

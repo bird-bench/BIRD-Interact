@@ -1,5 +1,6 @@
 """Database utilities ported from BIRD-Interact evaluation code."""
 
+import hashlib
 import json
 import logging
 import os
@@ -126,6 +127,25 @@ def reset_and_restore_database(db_name: str):
     _drop_and_create_db(db_name, template_db)
 
 
+# PostgreSQL silently truncates identifiers longer than NAMEDATALEN-1 bytes.
+PG_MAX_IDENTIFIER_LEN = 63
+_DB_NAME_HASH_LEN = 8
+
+
+def bounded_db_name(name: str) -> str:
+    """Return a DB name guaranteed to fit PostgreSQL's identifier limit.
+
+    Names within the limit are returned unchanged. Longer names are shortened
+    to a readable prefix plus a short deterministic hash of the full name, so
+    distinct long names never truncate to the same identifier.
+    """
+    if len(name.encode("utf-8")) <= PG_MAX_IDENTIFIER_LEN:
+        return name
+    digest = hashlib.sha1(name.encode("utf-8")).hexdigest()[:_DB_NAME_HASH_LEN]
+    prefix = name[: PG_MAX_IDENTIFIER_LEN - _DB_NAME_HASH_LEN - 1].rstrip("_")
+    return f"{prefix}_{digest}"
+
+
 def create_task_db(base_db: str, task_id: str, template: str = None) -> str:
     """Create a per-task DB copy. Returns task DB name.
 
@@ -135,7 +155,7 @@ def create_task_db(base_db: str, task_id: str, template: str = None) -> str:
         template: Template DB to copy from. Defaults to {base_db}_template.
     """
     safe_id = task_id.replace("-", "_").replace(".", "_")
-    task_db = f"{base_db}__{safe_id}"
+    task_db = bounded_db_name(f"{base_db}__{safe_id}")
     template_db = template or f"{base_db}_template"
     _drop_and_create_db(task_db, template_db)
     return task_db
