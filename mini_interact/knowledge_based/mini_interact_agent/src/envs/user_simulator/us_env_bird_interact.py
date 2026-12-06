@@ -525,9 +525,8 @@ Provide information only when asked for it, without volunteering extra details."
                     return response, self.total_reward, True
             else:
                 # SQL failed, continue in current phase
-                self.dialogue_history.append({"role": "User (You)", "content": f"Your SQL is not correct. {message} Please try again."})
-                
-                response = f"Your SQL is not correct. {message} Please try again."
+                response = f"{message} Please try again."
+                self.dialogue_history.append({"role": "User (You)", "content": response})
                 token_counter.add_system_output(response)
                 return response, 0, self.done
         else:

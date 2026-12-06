@@ -507,21 +507,22 @@ class BirdInteractSqlEnv(BaseEnv):
     def run_test_case(self, sql: str) -> Tuple[bool, str]:
         """
         Run the test case for the given SQL.
-        Uses approach from eval_bird_interact_batch.py:
-        1. First check if the SQL is executable
-        2. Check for custom test_cases in the data record
-        3. If no custom test cases, use default test_case function
+        Use the default test for Query tasks and for tasks without custom tests.
 
         Returns:
             Tuple[bool, str]: (passed, message)
         """
-        # Check for test cases based on the current phase
-        test_cases = []
-        if self.phase == 2 and "follow_up" in self.record and "test_cases" in self.record["follow_up"]:
-            test_cases = self.record["follow_up"]["test_cases"]
-        elif "test_cases" in self.record:
-            test_cases = self.record["test_cases"]
-        
+        record = self.record
+        if self.phase == 2 and record.get("follow_up"):
+            record = record["follow_up"]
+
+        test_cases = record.get("test_cases", [])
+        category = record.get("category", "Query")
+        sol_sqls = record.get("sol_sql", "")
+        conditions = record.get("conditions", {})
+        if not isinstance(sol_sqls, list):
+            sol_sqls = [sol_sqls]
+
         # First check if the SQL is executable and get pred_result
         try:
             # Use execute_queries to get the result (handles errors better)
@@ -533,64 +534,29 @@ class BirdInteractSqlEnv(BaseEnv):
         except Exception as err:
             return False, f"Error executing SQL: {err}"
         
-        # Get sol_sql based on the current phase
-        if self.phase == 2 and "follow_up" in self.record:
-            sol_sqls = self.record["follow_up"]["sol_sql"]
-            conditions = self.record["follow_up"].get("conditions", {})
-        else:
-            sol_sqls = self.record.get("sol_sql", "")
-            conditions = self.record.get("conditions", {})
-        
-        if not isinstance(sol_sqls, list):
-            sol_sqls = [sol_sqls]
-        
         # Store the pred_query_result in globals for test case functions
         globals()['pred_query_result'] = pred_query_result
-        
-        # Use test_case_default if no custom test cases
-        if not test_cases:
-            try:
-                # Run the default test case function
+
+        try:
+            if category == "Query" or not test_cases:
                 test_case_default([sql], sol_sqls, self.record['selected_database'], self.cnx, conditions)
                 return True, "SQL passed default test case"
-            except AssertionError as e:
-                return False, f"Default test case failed: {str(e)}"
-            except Exception as e:
-                self.logger.error(f"Error running default test case: {e}")
-                return False, f"Error in default test case: {str(e)}"
-        
-        # Run custom test cases if present
-        try:
-            # For each test case, run it individually
+
             for test_case_code in test_cases:
                 if not isinstance(test_case_code, str):
-                    # Skip non-string test cases (shouldn't happen in normal data)
                     continue
-                    
-                # Set up the test case environment
+
                 local_ns = {}
-                
-                # Execute the test case code
-                try:
-                    exec(test_case_code, globals(), local_ns)
-                    test_case_func = local_ns.get('test_case')
-                    
-                    if test_case_func and callable(test_case_func):
-                        # Run the custom test case function
-                        test_case_func([sql], sol_sqls, self.record['selected_database'], self.cnx)
-                except AssertionError as e:
-                    # The test cases use assertions to signal failure
-                    return False, f"Test case assertion failed: {str(e)}"
-                except Exception as e:
-                    self.logger.error(f"Error running custom test case: {e}")
-                    return False, f"Error in test case execution: {str(e)}"
-            
-            # If we get here, all test cases passed (no assertions were triggered)
+                exec(test_case_code, globals(), local_ns)
+                test_case_func = local_ns.get('test_case')
+                if test_case_func and callable(test_case_func):
+                    test_case_func([sql], sol_sqls, self.record['selected_database'], self.cnx)
+
             return True, "SQL passed all custom test cases"
-        except Exception as e:
-            self.logger.error(f"Error running test cases: {e}")
-            return False, f"Error in test case execution: {str(e)}"
-    
+        except Exception:
+            self.logger.debug("Submission test case failed", exc_info=True)
+            return False, "Your SQL is not correct."
+
     def get_schema(self) -> str:
         """Get the schema of the database"""
         return self.schema

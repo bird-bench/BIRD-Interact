@@ -404,7 +404,7 @@ def execute_submit_action(sql: str, sample_status: 'SampleStatus', data_path_bas
                     exec_globals = {'pred_query_result': pred_query_result, 'execute_queries': execute_queries}
                     exec_locals = {}
 
-                    if category == "Query": # Use default test case
+                    if category == "Query" or not test_cases:
                         logger.debug(f"Sample {sample_status.idx}, Phase {current_phase}: Using default test case.")
                         try:
                             if isinstance(sql, str):
@@ -412,15 +412,12 @@ def execute_submit_action(sql: str, sample_status: 'SampleStatus', data_path_bas
                             test_case_default(sql, sol_sqls, db_name, conn, conditions=conditions)
                             passed = True
                             message = "SQL passed default test case."
-                        except AssertionError as e:
-                            message = f"Default test case failed: {str(e)}"
-                        except Exception as e:
-                            # logger.error(f"Error running default test case for {db_name}, Phase {current_phase}: {e}")
-                            message = f"Error in default test case execution: {str(e)}"
+                        except Exception:
+                            logger.debug("Default test case failed", exc_info=True)
+                            message = "Your SQL is not correct."
                     else: # Use custom test cases
                         logger.debug(f"Sample {sample_status.idx}, Phase {current_phase}: Using {len(test_cases)} custom test cases.")
                         all_custom_passed = True
-                        failure_messages = []
                         for i, test_case_code in enumerate(test_cases):
                             if not isinstance(test_case_code, str):
                                 logger.warning(f"Sample {sample_status.idx}: Custom test case {i+1} is not a string, skipping.")
@@ -436,26 +433,18 @@ def execute_submit_action(sql: str, sample_status: 'SampleStatus', data_path_bas
                                     logger.debug(f"Sample {sample_status.idx}: Custom test case {i+1} passed.")
                                 else:
                                     raise RuntimeError(f"Could not find callable 'test_case' function in custom test case {i+1}")
-                            except AssertionError as e:
-                                logger.info(f"Sample {sample_status.idx}: Test case {i+1} assertion failed: {str(e)}")
+                            except Exception:
+                                logger.debug("Custom test case %d failed", i + 1, exc_info=True)
                                 all_custom_passed = False
-                                failure_messages.append(f"Test case {i+1} assertion failed: {str(e)}")
-                                break # Stop on first failure
-                            except Exception as e:
-                                # logger.error(f"Error running custom test case {i+1} for {db_name}, Phase {current_phase}: {e}", exc_info=True)
-                                all_custom_passed = False
-                                failure_messages.append(f"Error in custom test case {i+1} execution: {str(e)}")
-                                break # Stop on first failure
+                                message = "Your SQL is not correct."
+                                break
 
                         if all_custom_passed:
                             passed = True
                             message = "SQL passed all custom test cases."
-                        else:
-                            message = "SQL failed custom test cases: " + "; ".join(failure_messages)
-
-            except Exception as exec_err:
-                # logger.error(f"General error during test case execution for {db_name}, Phase {current_phase}: {exec_err}", exc_info=True)
-                message = f"Error during test case execution: {exec_err}"
+            except Exception:
+                logger.debug("Error during submission evaluation", exc_info=True)
+                message = "Your SQL is not correct."
         # --- End Test Case --- #
 
         if passed:
