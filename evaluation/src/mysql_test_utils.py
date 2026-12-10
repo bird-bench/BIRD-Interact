@@ -1,6 +1,44 @@
+import re
 from datetime import date, datetime
 import json
 from mysql_utils import perform_query_on_mysql_databases, execute_queries
+
+
+# Tokens that are copied verbatim while looking for SELECT DISTINCT: string
+# literals, quoted identifiers, dollar-quoted bodies and comments, so a
+# "distinct" inside any of them is never touched.
+_SELECT_DISTINCT_TOKENS = re.compile(
+    r"'(?:[^']|'')*'"
+    r'|"(?:[^"]|"")*"'
+    r"|`[^`]*`"
+    r"|\$(?P<tag>(?:[A-Za-z_]\w*)?)\$.*?\$(?P=tag)\$"
+    r"|--[^\n]*|/\*.*?\*/"
+    r"|\w+|\s+|.",
+    re.S,
+)
+
+
+def _strip_select_distinct(sql):
+    """
+    Drop the DISTINCT quantifier that directly follows SELECT.
+
+    Only `SELECT DISTINCT` becomes `SELECT`; the rest of the query is left
+    byte for byte. `SELECT DISTINCT ON (...)`, `IS [NOT] DISTINCT FROM` and
+    aggregates such as `COUNT(DISTINCT x)` are kept, because removing
+    DISTINCT there makes the SQL invalid or changes its result.
+    """
+    tokens = [m.group(0) for m in _SELECT_DISTINCT_TOKENS.finditer(sql)]
+    code = [i for i, t in enumerate(tokens)
+            if not (t.isspace() or t.startswith(("--", "/*")))]
+    drop = set()
+    for prev, cur, nxt in zip(code, code[1:], code[2:] + [None]):
+        if (tokens[cur].upper() == "DISTINCT"
+                and tokens[prev].upper() == "SELECT"
+                and (nxt is None or tokens[nxt].upper() != "ON")):
+            drop.add(cur)
+            if cur + 1 < len(tokens) and tokens[cur + 1].isspace():
+                drop.add(cur + 1)
+    return "".join(t for i, t in enumerate(tokens) if i not in drop)
 
 
 def preprocess_results(results):
@@ -77,34 +115,12 @@ def check_sql_function_usage(sqls, required_keywords):
 
 def remove_distinct(sql_list):
     """
-    Remove all occurrences of the DISTINCT keyword (in any case form)
-    from a single list of SQL query strings. This is a brute-force
-    approach without using regular expressions.
-
-    Parameters:
-    -----------
-    sql_list : list of str
-        A list of SQL queries (strings).
-
-    Returns:
-    --------
-    list of str
-        A new list of SQL queries with all 'DISTINCT' keywords removed.
+    Remove the DISTINCT of `SELECT DISTINCT` (case-insensitive) from each query,
+    so a prediction and the gold compare the same with or without it.
+    `DISTINCT ON (...)`, `IS [NOT] DISTINCT FROM`, aggregate `DISTINCT` and
+    text inside literals or comments are left unchanged.
     """
-
-    cleaned_queries = []
-    for query in sql_list:
-        tokens = query.split()
-        filtered_tokens = []
-        for token in tokens:
-            # Check if this token is 'distinct' (case-insensitive)
-            if token.lower() != "distinct":
-                filtered_tokens.append(token)
-        # Rebuild the query string without 'DISTINCT'
-        cleaned_query = " ".join(filtered_tokens)
-        cleaned_queries.append(cleaned_query)
-
-    return cleaned_queries
+    return [_strip_select_distinct(q) for q in sql_list]
 
 
 def ex_base(pred_sqls, sol_sqls, db_name, conn):
