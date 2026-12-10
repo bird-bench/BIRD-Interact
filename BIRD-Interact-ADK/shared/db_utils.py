@@ -22,6 +22,43 @@ _postgresql_pools: Dict[str, ThreadedConnectionPool] = {}
 _pool_lock = threading.Lock()
 
 
+# Tokens that are copied verbatim while looking for SELECT DISTINCT: string
+# literals, quoted identifiers, dollar-quoted bodies and comments, so a
+# "distinct" inside any of them is never touched.
+_SELECT_DISTINCT_TOKENS = re.compile(
+    r"'(?:[^']|'')*'"
+    r'|"(?:[^"]|"")*"'
+    r"|`[^`]*`"
+    r"|\$(?P<tag>(?:[A-Za-z_]\w*)?)\$.*?\$(?P=tag)\$"
+    r"|--[^\n]*|/\*.*?\*/"
+    r"|\w+|\s+|.",
+    re.S,
+)
+
+
+def _strip_select_distinct(sql):
+    """
+    Drop the DISTINCT quantifier that directly follows SELECT.
+
+    Only `SELECT DISTINCT` becomes `SELECT`; the rest of the query is left
+    byte for byte. `SELECT DISTINCT ON (...)`, `IS [NOT] DISTINCT FROM` and
+    aggregates such as `COUNT(DISTINCT x)` are kept, because removing
+    DISTINCT there makes the SQL invalid or changes its result.
+    """
+    tokens = [m.group(0) for m in _SELECT_DISTINCT_TOKENS.finditer(sql)]
+    code = [i for i, t in enumerate(tokens)
+            if not (t.isspace() or t.startswith(("--", "/*")))]
+    drop = set()
+    for prev, cur, nxt in zip(code, code[1:], code[2:] + [None]):
+        if (tokens[cur].upper() == "DISTINCT"
+                and tokens[prev].upper() == "SELECT"
+                and (nxt is None or tokens[nxt].upper() != "ON")):
+            drop.add(cur)
+            if cur + 1 < len(tokens) and tokens[cur + 1].isspace():
+                drop.add(cur + 1)
+    return "".join(t for i, t in enumerate(tokens) if i not in drop)
+
+
 def _get_or_init_pool(db_name: str) -> ThreadedConnectionPool:
     with _pool_lock:
         if db_name not in _postgresql_pools:
@@ -211,7 +248,13 @@ def remove_comments(sql_list: List[str]) -> List[str]:
 
 
 def remove_distinct(sql_list: List[str]) -> List[str]:
-    return [" ".join(t for t in q.split(" ") if t.lower() != "distinct") for q in sql_list]
+    """
+    Remove the DISTINCT of `SELECT DISTINCT` (case-insensitive) from each query,
+    so a prediction and the gold compare the same with or without it.
+    `DISTINCT ON (...)`, `IS [NOT] DISTINCT FROM`, aggregate `DISTINCT` and
+    text inside literals or comments are left unchanged.
+    """
+    return [_strip_select_distinct(q) for q in sql_list]
 
 
 def _remove_round_functions(sql_string: str) -> str:
