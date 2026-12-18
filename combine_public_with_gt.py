@@ -5,11 +5,24 @@
 
 import json
 import sys
+from pathlib import Path
 from typing import Dict
+
+
+class OutputPathConflict(ValueError):
+    """The output path points to one of the input files."""
 
 
 def combine_public_with_gt(public_jsonl_path: str, gt_jsonl_path: str, output_jsonl_path: str) -> None:
     """Combine public JSONL with ground truth data by matching instance_id."""
+    output_path = Path(output_jsonl_path)
+    for input_path, label in ((public_jsonl_path, 'public'), (gt_jsonl_path, 'ground truth')):
+        try:
+            is_same_file = output_path.samefile(input_path)
+        except FileNotFoundError:
+            continue
+        if is_same_file:
+            raise OutputPathConflict(f"Output JSONL must not overwrite the {label} input.")
     
     # 1. Load ground truth data into a dictionary keyed by instance_id
     gt_data: Dict[str, dict] = {}
@@ -92,5 +105,8 @@ if __name__ == "__main__":
     gt_path = sys.argv[2]
     output_path = sys.argv[3]
     
-    combine_public_with_gt(public_path, gt_path, output_path)
+    try:
+        combine_public_with_gt(public_path, gt_path, output_path)
+    except OutputPathConflict as e:
+        sys.exit(str(e))
 
