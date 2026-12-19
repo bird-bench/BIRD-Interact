@@ -2,12 +2,13 @@
 
 import json
 import logging
+import math
 import os
 import re
 import subprocess
 import threading
 from datetime import date, datetime
-from decimal import Decimal, ROUND_HALF_UP
+from decimal import Decimal, ROUND_HALF_UP, localcontext
 from typing import Any, Dict, List, Optional, Tuple
 
 import psycopg2
@@ -190,6 +191,14 @@ def preprocess_results(results, decimal_places: int = 2):
         for item in row:
             if isinstance(item, (date, datetime)):
                 processed_row.append(item.strftime("%Y-%m-%d"))
+            elif isinstance(item, float) and math.isfinite(item):
+                # SQL numeric and float columns should compare at the same
+                # decimal precision. Keep floats inside JSON on the JSON path.
+                value = Decimal(str(item))
+                with localcontext() as ctx:
+                    # Allow large exponents and a carry when rounding.
+                    ctx.prec = max(ctx.prec, value.adjusted() + decimal_places + 2)
+                    processed_row.append(process_decimals_recursive(value, decimal_places))
             else:
                 pi = process_decimals_recursive(item, decimal_places)
                 if isinstance(pi, (dict, list)):
