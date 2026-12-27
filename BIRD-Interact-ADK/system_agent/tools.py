@@ -236,11 +236,14 @@ def submit_sql(sql: str, tool_context: ToolContext) -> str:
                                json={"task_id": task_id, "sql": sql})
             data = resp.json()
 
-            # Update session state based on result
-            if data.get("passed"):
+            phase = data.get("phase_completed")
+            # A repeated success for the same phase must not award points or
+            # trigger the follow-up transition a second time.
+            if data.get("passed") and phase in (1, 2) and tool_context.state.get(f"phase{phase}_completed"):
+                data = {"message": f"Phase {phase} already completed. No additional reward."}
+            elif data.get("passed"):
                 reward = data.get("reward", 0.0)
                 tool_context.state["total_reward"] = tool_context.state.get("total_reward", 0.0) + reward
-                phase = data.get("phase_completed")
                 if phase == 1:
                     tool_context.state["phase1_completed"] = True
                     tool_context.state["current_phase"] = 2
