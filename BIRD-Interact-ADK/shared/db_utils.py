@@ -14,6 +14,10 @@ import psycopg2
 from psycopg2 import OperationalError
 from psycopg2.pool import ThreadedConnectionPool
 
+from sqlglot import Dialect
+from sqlglot.errors import TokenError
+from sqlglot.tokens import TokenType
+
 from shared.config import settings
 
 logger = logging.getLogger(__name__)
@@ -215,37 +219,47 @@ def remove_distinct(sql_list: List[str]) -> List[str]:
 
 
 def _remove_round_functions(sql_string: str) -> str:
-    def find_matching_paren(text, start):
-        depth = 0
-        for i in range(start, len(text)):
-            if text[i] == "(": depth += 1
-            elif text[i] == ")":
-                depth -= 1
-                if depth == 0: return i
-        return -1
+    """Strip ROUND calls without changing grouping or rewriting other SQL."""
+    if "round" not in sql_string.lower():
+        return sql_string
+    try:
+        tokens = Dialect.get_or_raise("postgres").tokenize(sql_string)
+    except TokenError:
+        return sql_string
 
-    def find_first_arg_end(text, start):
-        depth = 0
-        for i in range(start, len(text)):
-            if text[i] == "(": depth += 1
-            elif text[i] == ")":
-                if depth == 0: return i
-                depth -= 1
-            elif text[i] == "," and depth == 0: return i
-        return len(text)
+    # Record the opening delimiter and first top-level comma of each call.
+    # The tokenizer keeps quoted strings and identifiers intact.
+    stack = []
+    edits = []
+    for i, token in enumerate(tokens):
+        if token.token_type in (TokenType.L_PAREN, TokenType.L_BRACKET):
+            stack.append((i, None))
+        elif token.token_type == TokenType.COMMA and stack:
+            opening, comma = stack[-1]
+            if comma is None:
+                stack[-1] = (opening, token.start)
+        elif token.token_type in (TokenType.R_PAREN, TokenType.R_BRACKET) and stack:
+            opening, comma = stack.pop()
+            if not opening or tokens[opening].token_type != TokenType.L_PAREN:
+                continue
+            name = tokens[opening - 1]
+            if name.token_type != TokenType.VAR or name.text.lower() != "round":
+                continue
+            if opening >= 2 and tokens[opening - 2].token_type == TokenType.DOT:
+                continue
+            # Retain both parentheses: x / ROUND(a + b, 2) becomes x / (a + b).
+            edits.append((name.start, name.end + 1))
+            if comma is not None:
+                edits.append((comma, token.start))
 
-    result = sql_string
-    while True:
-        match = re.search(r"ROUND\s*\(", result, re.IGNORECASE)
-        if not match: break
-        start = match.start()
-        open_p = match.end() - 1
-        first_end = find_first_arg_end(result, open_p + 1)
-        close_p = find_matching_paren(result, open_p)
-        if close_p == -1: break
-        first_arg = result[open_p + 1: first_end].strip()
-        result = result[:start] + first_arg + result[close_p + 1:]
-    return result
+    parts = []
+    cursor = 0
+    for start, end in sorted(edits):
+        # A precision expression being discarded may itself contain ROUND.
+        if start >= cursor:
+            parts.append(sql_string[cursor:start])
+            cursor = end
+    return "".join(parts) + sql_string[cursor:]
 
 
 def remove_round(sql_list: List[str]) -> List[str]:
